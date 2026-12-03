@@ -1,8 +1,6 @@
 # Keeps the AliExpress products already in the production EmDash up to date
 # (scripts/actualizar.mjs): price and price history, affiliate link, missing photo and
-# priority, one write per product and only if something changed. Also unpublishes products
-# whose AliExpress page is gone, repeated copies (same or very similar name) and products
-# without a photo. Products the affiliate
+# priority, one write per product and only if something changed. Products the affiliate
 # API no longer returns are unpublished (and republished if they come back).
 #
 # Runs every day at 03:41 UTC, or manually from GitHub → Actions → "Update products".
@@ -17,10 +15,6 @@ on:
     inputs:
       dry_run:
         description: "Simulate only (writes nothing)"
-        type: boolean
-        default: false
-      sin_paginas:
-        description: "Skip the AliExpress product page check"
         type: boolean
         default: false
 
@@ -47,4 +41,4 @@ jobs:
           node-version: 22
 
       - name: Update products
-        run: node scripts/actualizar.mjs ${{ inputs.dry_run && '--dry-run' || '' }} ${{ inputs.sin_paginas && '--sin-paginas' || '' }}
+        run: node scripts/actualizar.mjs ${{ inputs.dry_run && '--dry-run' || '' }}
