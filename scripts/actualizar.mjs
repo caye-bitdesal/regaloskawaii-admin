@@ -142,11 +142,26 @@ if (apiSospechosa) {
 
 const estadoPagina = new Map(); // id_externo → "existe" | "no-existe" | "desconocido"
 let paginasSospechosas = false;
+/** Páginas bloqueadas o sin respuesta seguidas a partir de las que se deja de pedir más (AliExpress bloquea a GitHub). */
+const MAX_PAGINAS_BLOQUEADAS_SEGUIDAS = 25;
+const conPrecio = consultados.filter((p) => detalles.get(p.id)?.precio);
 if (!SIN_PAGINAS) {
-	for (const p of consultados) {
-		if (detalles.get(p.id)?.precio && !estadoPagina.has(p.id)) estadoPagina.set(p.id, await comprobarPagina(p.id));
+	let bloqueadasSeguidas = 0;
+	for (const p of conPrecio) {
+		if (estadoPagina.has(p.id)) continue;
+		const estado = await comprobarPagina(p.id);
+		estadoPagina.set(p.id, estado);
+		bloqueadasSeguidas = estado === "desconocido" ? bloqueadasSeguidas + 1 : 0;
+		if (bloqueadasSeguidas >= MAX_PAGINAS_BLOQUEADAS_SEGUIDAS) {
+			console.log(`\n! ${bloqueadasSeguidas} páginas de AliExpress seguidas bloqueadas o sin respuesta: deja de comprobar páginas por hoy.`);
+			break;
+		}
 	}
-	const vistas = [...estadoPagina.values()].filter((e) => e !== "desconocido");
+	// El límite se mide sobre los publicados: los ya despublicados por la página siguen dando 404 y lo inflarían.
+	const vistas = conPrecio
+		.filter((p) => p.item.status === "published")
+		.map((p) => estadoPagina.get(p.id))
+		.filter((e) => e === "existe" || e === "no-existe");
 	const noExisten = vistas.filter((e) => e === "no-existe").length;
 	paginasSospechosas = vistas.length > 0 && noExisten / vistas.length > MAX_PROPORCION_DESAPARECIDOS;
 	if (paginasSospechosas) {
@@ -154,7 +169,7 @@ if (!SIN_PAGINAS) {
 	}
 }
 const paginaNoExiste = (id) => !paginasSospechosas && estadoPagina.get(id) === "no-existe";
-const paginasSinComprobar = [...estadoPagina.values()].filter((e) => e === "desconocido").length;
+const paginasSinComprobar = conPrecio.filter((p) => !["existe", "no-existe"].includes(estadoPagina.get(p.id))).length;
 /** Despublicado antes porque su página no existía y hoy no consta que exista: se queda como está. */
 const sigueFueraPorPagina = (p) =>
 	p.item.status !== "published" && String(p.item.data.notas ?? "").includes(`: ${MOTIVO_PAGINA}]`) && estadoPagina.get(p.id) !== "existe";

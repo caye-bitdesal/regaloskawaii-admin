@@ -271,3 +271,30 @@ test("una copia publicada con nota de duplicado (despublicación a medias) se vu
 	]);
 	assert.equal(r.items.get("2").status, "draft", r.texto);
 });
+
+test("el límite del 40 % solo cuenta los publicados, no los ya despublicados por la página", async () => {
+	const fuera = (id, t) => producto(id, t, { status: "draft", notas: PAGINA_FUERA, pagina: 404 });
+	const r = await ejecutar([
+		fuera("1", "Peluche de foca"),
+		fuera("2", "Lámpara de gato"),
+		fuera("3", "Taza navideña"),
+		producto("4", "Mochila de oso", { pagina: 404 }),
+		producto("5", "Agenda Kinbor", { pagina: 404 }),
+		producto("6", "Peluche Gengar"),
+		producto("7", "Taza de cristal japonesa"),
+		producto("8", "Squishy de gato"),
+		producto("9", "Pulsera de la suerte"),
+		producto("10", "Diadema de orejas"),
+	]);
+	assert.equal(r.items.get("4").status, "draft", r.texto);
+	assert.equal(r.items.get("5").status, "draft", r.texto);
+});
+
+test("si AliExpress bloquea muchas páginas seguidas, deja de pedirlas", async () => {
+	const nombres = "gato perro pato oso foca rana zorro lobo koala panda tigre leon mono cerdo vaca oveja cabra pollo gallo pavo buho loro pez pulpo erizo conejo raton ardilla nutria castor".split(" ");
+	const r = await ejecutar(nombres.map((n, i) => producto(String(i + 1), `Peluche ${n}`, { pagina: "captcha" })));
+	assert.equal(nombres.length, 30);
+	assert.equal(r.paginasPedidas.length, 25, r.texto);
+	assert.match(r.texto, /deja de comprobar páginas/);
+	assert.deepEqual(r.escrituras, []);
+});
