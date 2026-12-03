@@ -22,7 +22,8 @@ const TIEMPO_MAX_MS = 20_000;
  * que en el HTML solo cuentan las marcas propias del bloqueo; «captcha» solo en URL o título. */
 const ANTIBOTS = /_____tmd_____|\/punish\b|x5secdata|x5step|rgv587_flag/i;
 const TITULO_ANTIBOTS = /captcha|interception|verify|verificaci/i;
-const URL_ERROR = /error|404|not-?found|unavailable/i;
+/** Un tramo entero de la ruta (no un trozo de un número de producto o de tienda). */
+const URL_ERROR = /(?:^|\/)(?:error|404|not-?found|unavailable)(?:[/.]|$)/i;
 const TITULO_NO_EXISTE =
 	/ya no est[aá] disponible|no est[aá] disponible|p[aá]gina no encontrada|no longer available|page not found|item not found|no se ha encontrado/i;
 

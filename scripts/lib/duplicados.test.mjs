@@ -55,3 +55,17 @@ test("los grupos son transitivos", () => {
 test("sin parecidos no hay duplicados", () => {
 	assert.equal(agruparDuplicados([p("A", "Peluche Gengar 24 cm", true, "x"), p("B", "Agenda semanal Kinbor", true, "y")]).size, 0);
 });
+
+test("prioridad: foto real, luego publicado, luego foto en la API, luego antigüedad", () => {
+	const lista = [
+		{ id: "A", titulo: "Lámpara de gato negro", conFoto: false, fotoApi: true, publicado: true, creado: "2026-01-01" },
+		{ id: "B", titulo: "Lámpara de gato negro", conFoto: true, publicado: false, creado: "2026-02-01" },
+		{ id: "C", titulo: "Lámpara de gato negro", conFoto: true, publicado: true, creado: "2026-03-01" },
+	];
+	assert.deepEqual(agruparDuplicados(lista), new Map([["A", "C"], ["B", "C"]]));
+	const sinFoto = [
+		{ id: "A", titulo: "Lámpara de gato negro", conFoto: false, fotoApi: false, publicado: true, creado: "2026-01-01" },
+		{ id: "B", titulo: "Lámpara de gato negro", conFoto: false, fotoApi: true, publicado: true, creado: "2026-02-01" },
+	];
+	assert.deepEqual(agruparDuplicados(sinFoto), new Map([["A", "B"]]));
+});

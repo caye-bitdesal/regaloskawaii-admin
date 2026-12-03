@@ -36,7 +36,7 @@ function producto(id, titulo, { creado = "2026-10-01T00:00:00Z", foto = true, st
 	};
 }
 
-async function ejecutar(catalogo, args = []) {
+async function ejecutar(catalogo, args = [], { mediaFalla = false } = {}) {
 	const porExt = new Map(catalogo.map((p) => [p.item.data.id_externo, p]));
 	const items = new Map(catalogo.map((p) => [p.item.id, structuredClone(p.item)]));
 	const escrituras = [];
@@ -79,6 +79,10 @@ async function ejecutar(catalogo, args = []) {
 		if (ruta === "/content/productos") return json({ items: [...items.values()], nextCursor: null });
 		if (ruta === "/content/tiendas") return json({ items: [{ id: "t-ali", data: { title: "AliExpress", plantilla_url: "https://es.aliexpress.com/item/{id}.html" } }], nextCursor: null });
 		if (ruta.endsWith("/references/productos_tienda/parents")) return json({ parents: [...items.values()].map((i) => ({ id: i.id })), nextCursor: null });
+		if (ruta === "/media" && mediaFalla) {
+			res.writeHead(400, { "content-type": "application/json" });
+			return res.end(JSON.stringify({ success: false, error: { code: "BAD", message: "subida rota" } }));
+		}
 		if (ruta === "/media") return json({ item: { id: "m-nueva", url: "https://cdn.ejemplo/nueva.jpg" } });
 		const m = ruta.match(/^\/content\/productos\/([^/]+)(?:\/(publish|unpublish))?$/);
 		if (m) {
@@ -207,4 +211,63 @@ test("--sin-paginas no pide ninguna página", async () => {
 	const r = await ejecutar([producto("1", "Squishy de gato", { pagina: 404 }), ...relleno()], ["--sin-paginas"]);
 	assert.deepEqual(r.paginasPedidas, []);
 	assert.equal(r.items.get("1").status, "published");
+});
+
+const PAGINA_FUERA = "[despublicado por actualizar 2026-12-01: la página de AliExpress no existe]";
+
+test("despublicado por página: con captcha no se republica ni se toca", async () => {
+	const r = await ejecutar([producto("1", "Squishy de gato", { status: "draft", notas: PAGINA_FUERA, pagina: "captcha" }), ...relleno()]);
+	assert.equal(r.items.get("1").status, "draft", r.texto);
+	assert.equal(r.items.get("1").data.notas, PAGINA_FUERA);
+	assert.deepEqual(r.escrituras.filter((e) => e.includes("/productos/1")), []);
+});
+
+test("despublicado por página: con --sin-paginas no se republica", async () => {
+	const r = await ejecutar([producto("1", "Squishy de gato", { status: "draft", notas: PAGINA_FUERA })], ["--sin-paginas"]);
+	assert.equal(r.items.get("1").status, "draft", r.texto);
+});
+
+test("despublicado por página: vuelve cuando la página existe", async () => {
+	const r = await ejecutar([producto("1", "Squishy de gato", { status: "draft", notas: PAGINA_FUERA }), ...relleno()]);
+	assert.equal(r.items.get("1").status, "published", r.texto);
+});
+
+test("despublicado por página y sigue a 404: no se reescribe cada día", async () => {
+	const r = await ejecutar([producto("1", "Squishy de gato", { status: "draft", notas: PAGINA_FUERA, pagina: 404 }), ...relleno()]);
+	assert.equal(r.items.get("1").status, "draft");
+	assert.equal(r.items.get("1").data.notas, PAGINA_FUERA);
+	assert.deepEqual(r.escrituras.filter((e) => e.includes("/productos/1")), []);
+});
+
+test("una copia antigua despublicada por página (hoy captcha) no le quita el sitio a la copia viva", async () => {
+	const r = await ejecutar([
+		producto("1", "Alfombrilla de ratón ergonómica con dibujos", { creado: "2026-10-01T00:00:00Z", status: "draft", notas: PAGINA_FUERA, pagina: "captcha" }),
+		producto("2", "Alfombrilla de ratón ergonómica con dibujos (otro modelo)", { creado: "2026-11-01T00:00:00Z" }),
+		...relleno(),
+	]);
+	assert.equal(r.items.get("2").status, "published", r.texto);
+	assert.equal(r.items.get("1").status, "draft", r.texto);
+});
+
+test("se queda la copia que ya tiene foto, no la que solo la tiene en la API", async () => {
+	const r = await ejecutar(
+		[
+			producto("1", "Alfombrilla de ratón ergonómica con dibujos", { creado: "2026-10-01T00:00:00Z", foto: false }),
+			producto("2", "Alfombrilla de ratón ergonómica con dibujos (otro modelo)", { creado: "2026-11-01T00:00:00Z" }),
+			...relleno(),
+		],
+		[],
+		{ mediaFalla: true },
+	);
+	assert.equal(r.items.get("2").status, "published", r.texto);
+	assert.match(r.items.get("1").data.notas ?? "", /duplicado de «Alfombrilla de ratón ergonómica con dibujos \(otro modelo\)»/);
+});
+
+test("una copia publicada con nota de duplicado (despublicación a medias) se vuelve a despublicar", async () => {
+	const r = await ejecutar([
+		producto("1", "Alfombrilla de ratón ergonómica con dibujos", { creado: "2026-10-01T00:00:00Z" }),
+		producto("2", "Alfombrilla de ratón ergonómica con dibujos (otro modelo)", { creado: "2026-11-01T00:00:00Z", notas: "[duplicado de «Alfombrilla de ratón ergonómica con dibujos» (1) 2026-12-02]" }),
+		...relleno(),
+	]);
+	assert.equal(r.items.get("2").status, "draft", r.texto);
 });

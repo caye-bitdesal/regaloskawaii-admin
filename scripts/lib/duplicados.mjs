@@ -36,12 +36,20 @@ export function similitud(a, b) {
 	return comunes / (A.size + B.size - comunes);
 }
 
-/** Orden de preferencia para quedarse con una copia: con foto, la más antigua, y por id para desempatar. */
+/**
+ * Orden de preferencia para quedarse con una copia: la que ya tiene foto, la publicada, la que
+ * tiene foto en la API, la más antigua, y por id para desempatar.
+ */
+const primero = (campo) => (x, y) => (Boolean(x[campo]) === Boolean(y[campo]) ? 0 : x[campo] ? -1 : 1);
 const mejor = (x, y) =>
-	x.conFoto !== y.conFoto ? (x.conFoto ? -1 : 1) : String(x.creado).localeCompare(String(y.creado)) || String(x.id).localeCompare(String(y.id));
+	primero("conFoto")(x, y) ||
+	primero("publicado")(x, y) ||
+	primero("fotoApi")(x, y) ||
+	String(x.creado).localeCompare(String(y.creado)) ||
+	String(x.id).localeCompare(String(y.id));
 
 /**
- * @param {Array<{id: string, titulo: string, conFoto: boolean, creado: string}>} productos
+ * @param {Array<{id: string, titulo: string, conFoto: boolean, publicado?: boolean, fotoApi?: boolean, creado: string}>} productos
  * @returns {Map<string, string>} id de cada copia que sobra → id de la que se queda
  */
 export function agruparDuplicados(productos, umbral = UMBRAL) {

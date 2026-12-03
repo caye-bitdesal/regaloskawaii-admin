@@ -64,6 +64,7 @@ const MAX_FALLOS_SEGUIDOS = 3;
 const MARCA = "[despublicado por actualizar";
 /** Marca de las copias repetidas que despublica este script. Estas no se republican solas. */
 const MARCA_DUPLICADO = "[duplicado de «";
+const MOTIVO_PAGINA = "la página de AliExpress no existe";
 
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 const redondear = (n) => Math.round(n * 100) / 100;
@@ -154,18 +155,24 @@ if (!SIN_PAGINAS) {
 }
 const paginaNoExiste = (id) => !paginasSospechosas && estadoPagina.get(id) === "no-existe";
 const paginasSinComprobar = [...estadoPagina.values()].filter((e) => e === "desconocido").length;
+/** Despublicado antes porque su página no existía y hoy no consta que exista: se queda como está. */
+const sigueFueraPorPagina = (p) =>
+	p.item.status !== "published" && String(p.item.data.notas ?? "").includes(`: ${MOTIVO_PAGINA}]`) && estadoPagina.get(p.id) !== "existe";
+const esCopiaYaDespublicada = (p) => p.item.status !== "published" && String(p.item.data.notas ?? "").includes(MARCA_DUPLICADO);
 
 // ---------- copias repetidas por nombre (entre los que siguen vivos) ----------
 
 const candidatos = consultados.filter(
-	(p) => detalles.get(p.id)?.precio && !paginaNoExiste(p.id) && !String(p.item.data.notas ?? "").includes(MARCA_DUPLICADO),
+	(p) => detalles.get(p.id)?.precio && !paginaNoExiste(p.id) && !sigueFueraPorPagina(p) && !esCopiaYaDespublicada(p),
 );
 const porId = new Map(candidatos.map((p) => [p.item.id, p.item]));
 const duplicadoDe = agruparDuplicados(
 	candidatos.map((p) => ({
 		id: p.item.id,
 		titulo: p.item.data.title,
-		conFoto: tieneFoto(p.item.data) || Boolean(detalles.get(p.id)?.imagen),
+		conFoto: tieneFoto(p.item.data),
+		fotoApi: Boolean(detalles.get(p.id)?.imagen),
+		publicado: p.item.status === "published",
 		creado: p.item.createdAt ?? "",
 	})),
 );
@@ -188,8 +195,10 @@ const notaCon = (notas, motivo) => [quitarMarca(notas), `${MARCA} ${hoy}: ${moti
 async function despublicar(item, motivo, cambios = {}) {
 	const data = item.data;
 	const publicado = item.status === "published";
-	const notas = notaCon(data.notas, motivo);
-	if (!publicado && notas === String(data.notas ?? "").trim() && !Object.keys(cambios).length) return false;
+	// Ya despublicado por este mismo motivo: no se reescribe la nota cada día (se conserva su fecha).
+	const yaPorEsto = !publicado && String(data.notas ?? "").includes(`: ${motivo}]`);
+	if (yaPorEsto && !Object.keys(cambios).length) return false;
+	const notas = yaPorEsto ? String(data.notas) : notaCon(data.notas, motivo);
 	const hecho = await escribir(`«${data.title}»: ${motivo} → ${publicado ? "despublicado" : "sigue despublicado"}`, data.title, async () => {
 		await api(`/content/productos/${item.id}`, { method: "PUT", body: JSON.stringify({ data: { ...cambios, notas } }) });
 		if (publicado) await api(`/content/productos/${item.id}/unpublish`, { method: "POST" });
@@ -207,7 +216,8 @@ for (const { item, id, tienda } of consultados) {
 	// 0. Copia repetida de otro producto → despublicar (no vuelve sola)
 	const original = porId.get(duplicadoDe.get(item.id));
 	if (original) {
-		const notas = [quitarMarca(data.notas), `${MARCA_DUPLICADO}${original.data.title}» (${original.id}) ${hoy}]`].filter(Boolean).join("\n");
+		const sinNotaDeCopia = quitarMarca(data.notas).split("\n").filter((l) => !l.startsWith(MARCA_DUPLICADO)).join("\n").trim();
+		const notas = [sinNotaDeCopia, `${MARCA_DUPLICADO}${original.data.title}» (${original.id}) ${hoy}]`].filter(Boolean).join("\n");
 		const hecho = await escribir(`«${titulo}»: copia de «${original.data.title}» → despublicado`, titulo, async () => {
 			await api(`/content/productos/${item.id}`, { method: "PUT", body: JSON.stringify({ data: { notas } }) });
 			if (publicado) await api(`/content/productos/${item.id}/unpublish`, { method: "POST" });
@@ -235,8 +245,14 @@ for (const { item, id, tienda } of consultados) {
 
 	// 2. Su página de AliExpress ya no existe → despublicar (vuelve si reaparece)
 	if (paginaNoExiste(id)) {
-		if (await despublicar(item, "la página de AliExpress no existe")) cuenta.paginaNoExiste++;
+		if (await despublicar(item, MOTIVO_PAGINA)) cuenta.paginaNoExiste++;
+		else cuenta.sinCambios++;
 		if (fallosSeguidos >= MAX_FALLOS_SEGUIDOS) break;
+		continue;
+	}
+	// Despublicado por la página y hoy no se ha podido ver que exista (antibots, --sin-paginas…): no se toca.
+	if (sigueFueraPorPagina({ item, id })) {
+		cuenta.sinCambios++;
 		continue;
 	}
 

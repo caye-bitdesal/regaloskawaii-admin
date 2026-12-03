@@ -70,3 +70,9 @@ test("comprobarPagina pide la URL del producto y clasifica la respuesta", async 
 	assert.equal(await comprobarPagina(ID), "no-existe");
 	assert.equal(pedida, URL_ITEM);
 });
+
+test("un «404» dentro de un número de la URL no es una página de error", () => {
+	assert.notEqual(pagina(200, "<title>Squishy - AliExpress</title>", "https://es.aliexpress.com/item/1005004049876543.html"), "no-existe");
+	assert.notEqual(pagina(200, "<title>Tienda - AliExpress</title>", "https://es.aliexpress.com/store/1104040/pages/all-items.html"), "no-existe");
+	assert.equal(pagina(200, "<title>AliExpress</title>", "https://es.aliexpress.com/404.html"), "no-existe");
+});
