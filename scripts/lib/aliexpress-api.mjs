@@ -38,24 +38,59 @@ export function firmar(params, secreto) {
 	return createHmac("sha256", secreto).update(base, "utf8").digest("hex").toUpperCase();
 }
 
+/**
+ * La pasarela limita la frecuencia de llamadas por app y, si se pasa, responde
+ * `ApiCallLimit` («Api access frequency exceeds the limit. this ban will last N seconds»).
+ * Con 1,5 s entre llamadas fallaba casi la mitad de los lotes, así que:
+ *   - entre el inicio de una llamada y el de la siguiente hay al menos PAUSA_MS
+ *     (ALIEXPRESS_PAUSA_MS, por defecto 2000 ms), sea cual sea la función que llame;
+ *   - si aun así corta, se espera lo que dice el baneo (+1 s, y más en cada intento) y se repite.
+ */
+const PAUSA_MS = Math.max(0, Number(process.env.ALIEXPRESS_PAUSA_MS ?? 2000));
+const REINTENTOS_LIMITE = 4;
+let ultimaLlamada = 0;
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Segundos de baneo si el error es de límite de frecuencia; undefined si es otro error. */
+function baneo(error) {
+	const texto = `${error?.code ?? ""} ${error?.msg ?? ""}`;
+	if (!/ApiCallLimit|frequency exceeds the limit/i.test(texto)) return undefined;
+	return Number(texto.match(/last (\d+) second/i)?.[1] ?? 1);
+}
+
 async function llamar(method, args) {
-	const params = {
-		...args,
-		method,
-		app_key: process.env.ALIEXPRESS_APP_KEY,
-		sign_method: "sha256",
-		timestamp: String(Date.now()),
-	};
-	params.sign = firmar(params, process.env.ALIEXPRESS_APP_SECRET);
-	const res = await fetch(PASARELA, {
-		method: "POST",
-		headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
-		body: new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== "")),
-	});
-	const json = await res.json().catch(() => null);
-	if (!json) throw new Error(`la API de AliExpress respondió HTTP ${res.status}`);
-	if (json.error_response) throw new Error(`API de AliExpress: ${json.error_response.msg ?? json.error_response.code}`);
-	return json;
+	for (let intento = 0; ; intento++) {
+		const espera = ultimaLlamada + PAUSA_MS - Date.now();
+		if (espera > 0) await esperar(espera);
+		ultimaLlamada = Date.now();
+
+		const params = {
+			...args,
+			method,
+			app_key: process.env.ALIEXPRESS_APP_KEY,
+			sign_method: "sha256",
+			timestamp: String(Date.now()),
+		};
+		params.sign = firmar(params, process.env.ALIEXPRESS_APP_SECRET);
+		const res = await fetch(PASARELA, {
+			method: "POST",
+			headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
+			body: new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== "")),
+		});
+		const json = await res.json().catch(() => null);
+		if (!json) throw new Error(`la API de AliExpress respondió HTTP ${res.status}`);
+		if (json.error_response) {
+			const segundos = baneo(json.error_response);
+			if (segundos !== undefined && intento < REINTENTOS_LIMITE) {
+				const ms = (segundos + 1 + intento) * 1000;
+				console.log(`  … API de AliExpress: límite de frecuencia; reintento ${intento + 1}/${REINTENTOS_LIMITE} en ${ms / 1000} s`);
+				await esperar(ms);
+				continue;
+			}
+			throw new Error(`API de AliExpress: ${json.error_response.msg ?? json.error_response.code}`);
+		}
+		return json;
+	}
 }
 
 /** Número de la API (llega como texto, p. ej. "12.34" o "30"); undefined si no es válido. */
@@ -101,7 +136,6 @@ export async function detallesAliExpress(ids) {
 				titulo: p.product_title,
 			});
 		}
-		if (i + 20 < ids.length) await new Promise((r) => setTimeout(r, 1000));
 	}
 	return salida;
 }

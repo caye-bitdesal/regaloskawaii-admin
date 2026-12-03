@@ -122,7 +122,6 @@ for (let i = 0; i < productos.length; i += 20) {
 		console.error(`✗ Lote ${i / 20 + 1} de la API de AliExpress: ${e.message}`);
 		for (const p of lote) sinRespuesta.add(p.id);
 	}
-	if (i + 20 < productos.length) await esperar(1000);
 }
 const consultados = productos.filter((p) => !sinRespuesta.has(p.id));
 const desaparecidos = consultados.filter((p) => !detalles.get(p.id)?.precio);
