@@ -168,7 +168,13 @@ Filtros por defecto: con foto, de 5 € (siempre) a 40 €, al menos 20 ventas e
 
 Los que la API ya no devuelve (retirados, fuera del programa o sin venta en España) se **despublican** y se apunta en sus notas («[despublicado por actualizar …]»). Si en otra revisión vuelven a aparecer, se republican y se quita la nota. Si la API no devuelve más del 40 % de los productos, se supone un fallo de la API y no se despublica nada.
 
-Los productos de Amazon no se tocan. Con `--dry-run` solo muestra lo que haría.
+Además, en la misma pasada:
+
+- **Página de AliExpress**: abre `es.aliexpress.com/item/<id>.html` de cada producto (una cada 2 s). Solo lo despublica con una señal clara (404, redirección a una página de error o título de «ya no está disponible»); si AliExpress responde con su antibots o falla, no se toca y se cuenta en «Páginas sin comprobar». Si más del 40 % de las páginas comprobadas «no existen», no se despublica ninguno por esto. Vuelve solo si la página reaparece. `--sin-paginas` se salta esta comprobación.
+- **Copias repetidas**: compara los nombres (sin mayúsculas, acentos, lo que va entre paréntesis, «otro modelo», «3.er modelo», tamaños ni palabras de relleno). Si dos comparten al menos el 75 % de las palabras, son el mismo producto: se queda el que tiene foto y, entre ellos, el más antiguo. Los demás se despublican con la nota «[duplicado de «…» (id) fecha]» y **no** vuelven solos: para recuperar uno, borra esa nota y publícalo. El resumen lista cada copia despublicada.
+- **Sin foto**: si después de intentar ponerle la de la API sigue sin foto, se despublica («[despublicado por actualizar …: sin foto]») y vuelve solo cuando la tenga.
+
+Los productos de Amazon no se tocan. Con `--dry-run` solo muestra lo que haría. Pruebas: `npm test`.
 
 ## Limitaciones
 

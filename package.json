@@ -14,7 +14,8 @@
     "deploy": "astro build && wrangler deploy",
     "typecheck": "astro check",
     "importar": "node scripts/importar.mjs",
-    "actualizar": "node scripts/actualizar.mjs"
+    "actualizar": "node scripts/actualizar.mjs",
+    "test": "node --test \"scripts/**/*.test.mjs\""
   },
   "dependencies": {
     "@astrojs/cloudflare": "^14.4.2",

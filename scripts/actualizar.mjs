@@ -34,11 +34,14 @@ import { clienteEmDash } from "./lib/emdash.mjs";
 import { fotoOriginalAliExpress, subirImagen } from "./lib/imagenes.mjs";
 import { descuentoLegal, fechaUTC, leerHistorial, registrarPrecio } from "./lib/price-history.mjs";
 import { calcularPrioridad, tieneFoto } from "./lib/product-priority.mjs";
+import { agruparDuplicados } from "./lib/duplicados.mjs";
+import { comprobarPagina } from "./lib/pagina-aliexpress.mjs";
 
 const RAIZ = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 if (existsSync(resolve(RAIZ, ".env"))) process.loadEnvFile(resolve(RAIZ, ".env"));
 
 const SIMULAR = process.argv.includes("--dry-run");
+const SIN_PAGINAS = process.argv.includes("--sin-paginas");
 const API = (process.env.EMDASH_URL ?? "http://localhost:4321").replace(/\/+$/, "");
 const TOKEN = process.env.EMDASH_TOKEN;
 
@@ -59,6 +62,8 @@ const REFRESCO_DIAS = 3;
 const MAX_FALLOS_SEGUIDOS = 3;
 /** Marca en «notas» de los productos que despublica este script (para republicarlos si vuelven). */
 const MARCA = "[despublicado por actualizar";
+/** Marca de las copias repetidas que despublica este script. Estas no se republican solas. */
+const MARCA_DUPLICADO = "[duplicado de «";
 
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 const redondear = (n) => Math.round(n * 100) / 100;
@@ -132,11 +137,65 @@ if (apiSospechosa) {
 	);
 }
 
+// ---------- páginas de AliExpress (solo de los que la API sí devuelve) ----------
+
+const estadoPagina = new Map(); // id_externo → "existe" | "no-existe" | "desconocido"
+let paginasSospechosas = false;
+if (!SIN_PAGINAS) {
+	for (const p of consultados) {
+		if (detalles.get(p.id)?.precio && !estadoPagina.has(p.id)) estadoPagina.set(p.id, await comprobarPagina(p.id));
+	}
+	const vistas = [...estadoPagina.values()].filter((e) => e !== "desconocido");
+	const noExisten = vistas.filter((e) => e === "no-existe").length;
+	paginasSospechosas = vistas.length > 0 && noExisten / vistas.length > MAX_PROPORCION_DESAPARECIDOS;
+	if (paginasSospechosas) {
+		console.log(`\n! ${noExisten} de ${vistas.length} páginas de AliExpress dicen que no existen: parece un fallo, así que no se despublica ninguno por la página.`);
+	}
+}
+const paginaNoExiste = (id) => !paginasSospechosas && estadoPagina.get(id) === "no-existe";
+const paginasSinComprobar = [...estadoPagina.values()].filter((e) => e === "desconocido").length;
+
+// ---------- copias repetidas por nombre (entre los que siguen vivos) ----------
+
+const candidatos = consultados.filter(
+	(p) => detalles.get(p.id)?.precio && !paginaNoExiste(p.id) && !String(p.item.data.notas ?? "").includes(MARCA_DUPLICADO),
+);
+const porId = new Map(candidatos.map((p) => [p.item.id, p.item]));
+const duplicadoDe = agruparDuplicados(
+	candidatos.map((p) => ({
+		id: p.item.id,
+		titulo: p.item.data.title,
+		conFoto: tieneFoto(p.item.data) || Boolean(detalles.get(p.id)?.imagen),
+		creado: p.item.createdAt ?? "",
+	})),
+);
+const listaDuplicados = [];
+
 // ---------- cambios y escritura (un PUT por producto, solo si cambia algo) ----------
 
 const ahora = new Date().toISOString();
 const hoy = fechaUTC();
-const cuenta = { sinCambios: 0, actualizados: 0, precios: 0, enlaces: 0, fotos: 0, prioridad: 0, despublicados: 0, republicados: 0, errores: 0 };
+const cuenta = {
+	sinCambios: 0, actualizados: 0, precios: 0, enlaces: 0, fotos: 0, prioridad: 0, despublicados: 0, republicados: 0, errores: 0,
+	duplicados: 0, paginaNoExiste: 0, sinFoto: 0,
+};
+const notaCon = (notas, motivo) => [quitarMarca(notas), `${MARCA} ${hoy}: ${motivo}]`].filter(Boolean).join("\n");
+
+/**
+ * Despublica un producto por `motivo` (o, si ya lo despublicó este script, le pone ese motivo en la nota).
+ * Devuelve true si lo ha despublicado ahora.
+ */
+async function despublicar(item, motivo, cambios = {}) {
+	const data = item.data;
+	const publicado = item.status === "published";
+	const notas = notaCon(data.notas, motivo);
+	if (!publicado && notas === String(data.notas ?? "").trim() && !Object.keys(cambios).length) return false;
+	const hecho = await escribir(`«${data.title}»: ${motivo} → ${publicado ? "despublicado" : "sigue despublicado"}`, data.title, async () => {
+		await api(`/content/productos/${item.id}`, { method: "PUT", body: JSON.stringify({ data: { ...cambios, notas } }) });
+		if (publicado) await api(`/content/productos/${item.id}/unpublish`, { method: "POST" });
+	});
+	return Boolean(hecho) && publicado;
+}
 let fallosSeguidos = 0;
 
 for (const { item, id, tienda } of consultados) {
@@ -144,6 +203,22 @@ for (const { item, id, tienda } of consultados) {
 	const titulo = data.title;
 	const d = detalles.get(id);
 	const publicado = item.status === "published";
+
+	// 0. Copia repetida de otro producto → despublicar (no vuelve sola)
+	const original = porId.get(duplicadoDe.get(item.id));
+	if (original) {
+		const notas = [quitarMarca(data.notas), `${MARCA_DUPLICADO}${original.data.title}» (${original.id}) ${hoy}]`].filter(Boolean).join("\n");
+		const hecho = await escribir(`«${titulo}»: copia de «${original.data.title}» → despublicado`, titulo, async () => {
+			await api(`/content/productos/${item.id}`, { method: "PUT", body: JSON.stringify({ data: { notas } }) });
+			if (publicado) await api(`/content/productos/${item.id}/unpublish`, { method: "POST" });
+		});
+		if (hecho) {
+			cuenta.duplicados++;
+			listaDuplicados.push(`  «${titulo}» → copia de «${original.data.title}»`);
+		}
+		if (fallosSeguidos >= MAX_FALLOS_SEGUIDOS) break;
+		continue;
+	}
 
 	// 1. Ya no está en la API → despublicar (salvo fallo general de la API)
 	if (!d?.precio) {
@@ -158,7 +233,14 @@ for (const { item, id, tienda } of consultados) {
 		continue;
 	}
 
-	// 2. Está en la API → precio, enlace, foto y prioridad
+	// 2. Su página de AliExpress ya no existe → despublicar (vuelve si reaparece)
+	if (paginaNoExiste(id)) {
+		if (await despublicar(item, "la página de AliExpress no existe")) cuenta.paginaNoExiste++;
+		if (fallosSeguidos >= MAX_FALLOS_SEGUIDOS) break;
+		continue;
+	}
+
+	// 3. Está en la API → precio, enlace, foto y prioridad (y sin foto posible → despublicar)
 	const cambios = {};
 	const notasCambio = [];
 
@@ -184,6 +266,16 @@ for (const { item, id, tienda } of consultados) {
 	}
 
 	const necesitaFoto = !tieneFoto(data) && d.imagen;
+
+	if (!tieneFoto(data) && !d.imagen) {
+		if (publicado || Object.keys(cambios).length) {
+			if (await despublicar(item, "sin foto", cambios)) cuenta.sinFoto++;
+		} else {
+			cuenta.sinCambios++;
+		}
+		if (fallosSeguidos >= MAX_FALLOS_SEGUIDOS) break;
+		continue;
+	}
 
 	const vuelve = !publicado && despublicadoPorMi(data);
 	if (vuelve) {
@@ -216,6 +308,17 @@ for (const { item, id, tienda } of consultados) {
 				}
 			}
 		}
+		// Si la foto no se ha podido subir, se queda (o sigue) despublicado.
+		const quedaSinFoto = !tieneFoto({ ...data, ...cambios }) && !(SIMULAR && necesitaFoto);
+		if (quedaSinFoto) {
+			delete cambios.notas;
+			const i = notasCambio.indexOf("ha vuelto a la API → republicado");
+			if (i >= 0) notasCambio.splice(i, 1);
+			if (publicado) {
+				cambios.notas = notaCon(data.notas, "sin foto");
+				notasCambio.push("sin foto → despublicado");
+			}
+		}
 		const prioridad = prioridadCon(cambios.imagen ?? (SIMULAR && necesitaFoto ? { src: "simulada" } : null));
 		if (prioridad !== (data.priority ?? 0)) {
 			cambios.priority = prioridad;
@@ -228,13 +331,18 @@ for (const { item, id, tienda } of consultados) {
 		// PUT parcial: EmDash mezcla los campos enviados con los que ya hay. No se reenvía el
 		// producto entero (historial_precios llega como lista y EmDash lo rechazaría).
 		await api(`/content/productos/${item.id}`, { method: "PUT", body: JSON.stringify({ data: cambios }) });
-		if (publicado || vuelve) await api(`/content/productos/${item.id}/publish`, { method: "POST" });
-		return true;
+		if (quedaSinFoto) {
+			if (publicado) {
+				await api(`/content/productos/${item.id}/unpublish`, { method: "POST" });
+				cuenta.sinFoto++;
+			}
+		} else if (publicado || vuelve) await api(`/content/productos/${item.id}/publish`, { method: "POST" });
+		return quedaSinFoto && vuelve ? "sigue" : true;
 	}).then((escrito) => {
 		if (escrito === false) cuenta.sinCambios++;
 		else if (escrito) {
 			cuenta.actualizados++;
-			if (vuelve) cuenta.republicados++;
+			if (vuelve && escrito !== "sigue") cuenta.republicados++;
 		}
 	});
 	if (fallosSeguidos >= MAX_FALLOS_SEGUIDOS) break;
@@ -271,8 +379,11 @@ console.log(
 	`\n${SIMULAR ? "Simulación · " : ""}Revisados: ${consultados.length} · Sin cambios: ${c.sinCambios} · Actualizados: ${c.actualizados}` +
 		` (precios ${c.precios} · enlaces ${c.enlaces} · fotos ${c.fotos} · prioridad ${c.prioridad} · republicados ${c.republicados})` +
 		` · Despublicados: ${c.despublicados}` +
+		` · Duplicados: ${c.duplicados} · Página no existe: ${c.paginaNoExiste} · Sin foto: ${c.sinFoto}` +
+		(SIN_PAGINAS ? " · Páginas: no comprobadas (--sin-paginas)" : ` · Páginas sin comprobar: ${paginasSinComprobar}`) +
 		(sinRespuesta.size ? ` · Sin respuesta de la API: ${sinRespuesta.size}` : "") +
 		` · Errores: ${c.errores}`,
 );
+if (listaDuplicados.length) console.log(`Copias despublicadas:\n${listaDuplicados.join("\n")}`);
 console.log(`Peticiones a EmDash: ${stats.peticiones} (reintentos: ${stats.reintentos})`);
 if (c.errores || sinRespuesta.size) process.exitCode = 1;
